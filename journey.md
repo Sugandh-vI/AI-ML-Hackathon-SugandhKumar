@@ -49,10 +49,13 @@
 | Folder | Approach | Local Val Acc | Local Val Macro-F1 | Status |
 |---|---|---|---|---|
 | `methods/01_cnn_baseline/` | From-scratch MiniResNet (1.16M), weighted CE + flip-TTA | **0.6542** (TTA) / 0.6515 | **0.6335** / 0.6331 | ✅ working, submission ready |
-| `methods/02_resnet_timm/` | Pretrained timm resnet18 fine-tune | code-verified (offline 1ep = 0.22, smoke only) | — | 🟡 code ready; run pretrained on GPU locally |
+| `methods/02_resnet_timm/` | Pretrained timm resnet18 fine-tune (naive) | user reported < Method 1 | — | ⚪ superseded by Method 3 (was a generic fine-tune, no FER attention) |
+| `methods/03_resnet_cbam/` | **ResNet18/34 + CBAM attention, FER-tuned (3×3 stem)**; pretrained, cuda>mps>cpu | _run on M4 MPS_ | _run locally_ | 🟡 code + smoke-tested; awaiting user training |
 
-**Current best local score: Method 1 — 65.42% val accuracy / 63.35% macro-F1 (with TTA).**
-Deliverable ready: `methods/01_cnn_baseline/submissions/submission.csv` (7,178 rows, format-verified).
+**Current best measured local score: Method 1 — 65.42% val accuracy / 63.35% macro-F1 (with TTA).**
+Method 3 is the research-backed next attempt (literature: plain ResNet18 ~68% → ResNet18+CBAM **~72.7–73.7%**
+on FER2013); target val ~0.70–0.73. Deliverable: `methods/03_resnet_cbam/submissions/submission_resnet_cbam.csv`
+(flip-TTA baked in; produced by `predict.py`, format-verified).
 
 Notable: rare class **disgust** (44 val samples) reaches **F1 0.61 / 73% recall** — imbalance handling works.
 Hardest classes: fear (0.49) and sad (0.51) — classic fear/sad + angry/sad confusions.
@@ -67,18 +70,33 @@ Hardest classes: fear (0.49) and sad (0.51) — classic fear/sad + angry/sad con
    flip-TTA → **65.42% / 63.35%**. Generated + format-verified `submission.csv`. Per-class analysis done.
 6. Method 2: wrote self-contained dataset/model/train/predict + docs; smoke-tested end-to-end offline
    (`--no-pretrained`, 1 epoch) — train + predict + format check all pass. Pretrained run pending on user machine.
-7. Committed code on branch `feat/method1-cnn-baseline-and-method2-timm`.
+7. Committed code on branch `feat/method1-cnn-baseline-and-method2-timm` (pushed; remote `44fde167`).
+8. **Research session (no code):** confirmed data is *exactly* FER2013 (28,709 train = canonical Training
+   split; 7,178 test = PublicTest 3,589 + PrivateTest 3,589 = the 50/50 leaderboard). Human acc ~65.5%;
+   honest single-net SOTA ~72–74%; ensembles ~75%. Key finding: generic ImageNet depth/pretraining does NOT
+   win on 48×48 — FER-specific attention, augmentation, noise-robust losses, and ensembling do. Plain
+   ResNet18 ≈68% → **ResNet18+CBAM ≈72.7–73.7%**; pure ViTs underperform here (~71.5%); POSTER/DAN-style
+   landmark two-stream transformers are heavy and need landmark detectors (skip on MacBook). FER2013 is
+   label-noisy but the hidden test uses original labels, so we keep the original 7-class target.
+   Ranked shortlist: (1) ResNet+CBAM, (2) EfficientFace+LDL, (3) EmoNeXt-Tiny/ConvNeXt+STN, (4) ensemble.
+9. **Method 3 (`03_resnet_cbam`) implemented** per pick #1 and pushed on `feat/method3-resnet-cbam`
+   (remote `10cbce37`, branched off the Method-1/2 branch). ResNet18 default (resnet34 optional) with CBAM
+   after every residual stage, FER 3×3 stem (no early pool), pretrained + `--no-pretrained` fallback,
+   differential LR (new stem/CBAM/head high LR, backbone low LR), 1-epoch backbone warm-up, device
+   cuda>mps>cpu (MPS-safe border-pad augmentation), single `submission_resnet_cbam.csv` with flip-TTA on by
+   default. Smoke-tested end-to-end on CPU (offline): model build, warmup freeze/unfreeze, train loop,
+   checkpoint schema, predict format check all pass. **Awaiting real training on the user's M4 MacBook.**
 
 ## 7. Next steps (priority order)
-1. **[user] Run Method 2 with pretrained weights on a GPU machine:**
-   `python methods/02_resnet_timm/train.py --model resnet18 --epochs 25 --pretrained` then
-   `python methods/02_resnet_timm/predict.py --tta`. Record val acc/F1 in
-   `methods/02_resnet_timm/results.md`. If > Method 1 (~65%), submit that CSV; else submit Method 1's.
-   Also try `--model resnet50` / `efficientnet_b0`.
-2. **Improve Method 1 (CPU-friendly, no downloads) if time permits:** longer training (40–50 epochs),
-   wider channels / one more stage, stronger augmentation (small rotation, cutout/erasing), try
-   `--loss focal`, and/or 5-fold bagging with per-fold TTA (each fold ~25 min). Target ~68–70% val.
-3. Consider an ensemble of Method 1 + Method 2 probabilities (cheap at inference) once Method 2 scores exist.
+1. **[user] Train Method 3 on the M4 MacBook (uses MPS automatically):**
+   `python methods/03_resnet_cbam/train.py --model resnet18 --epochs 30 --pretrained` then
+   `python methods/03_resnet_cbam/predict.py` → `submissions/submission_resnet_cbam.csv` (flip-TTA default).
+   Expect val acc **~0.70–0.73** / macro-F1 ~0.68–0.71. Report the printed best val acc/F1 back; if it beats
+   Method 1 (0.654), submit this CSV. Optionally also try `--model resnet34`.
+2. If Method 3 lands as expected, build research pick #2 **`04_efficientface_ldl`** (lightweight ~1.3M net +
+   label-distribution learning for noise/imbalance) as a diverse family, then a small ensemble + flip-TTA.
+3. If Method 3 disappoints (< ~0.68), debug before adding methods (check MPS actually used, aug not too
+   aggressive, LR/weight-decay, try 40 epochs / focal loss).
 4. Keep `journey.md` + each folder's `results.md` updated; commit per-method branches; never merge to `main`.
 
 ## 8. Git
