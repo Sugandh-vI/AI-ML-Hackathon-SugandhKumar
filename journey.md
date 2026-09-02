@@ -50,12 +50,21 @@
 |---|---|---|---|---|
 | `methods/01_cnn_baseline/` | From-scratch MiniResNet (1.16M), weighted CE + flip-TTA | **0.6542** (TTA) / 0.6515 | **0.6335** / 0.6331 | ✅ working, submission ready |
 | `methods/02_resnet_timm/` | Pretrained timm resnet18 fine-tune (naive) | user reported < Method 1 | — | ⚪ superseded by Method 3 (was a generic fine-tune, no FER attention) |
-| `methods/03_resnet_cbam/` | **ResNet18/34 + CBAM attention, FER-tuned (3×3 stem)**; pretrained, cuda>mps>cpu | _run on M4 MPS_ | _run locally_ | 🟡 code + smoke-tested; awaiting user training |
+| `methods/03_resnet_cbam/` | **ResNet18/34 + CBAM attention, FER-tuned (3×3 stem)**; pretrained, cuda>mps>cpu | **0.0153 (BROKEN run)** | 0.0043 | ⚠️ training instability — NOT a valid architecture result |
+| `methods/04_efficientface_ldl/` | EfficientFace-style lightweight student (0.38M) + LDG teacher, **Label Distribution Learning**, from-scratch, cuda>mps>cpu | _run on M4_ | _run locally_ | 🟡 code + smoke-tested (stable); awaiting user training |
 
 **Current best measured local score: Method 1 — 65.42% val accuracy / 63.35% macro-F1 (with TTA).**
-Method 3 is the research-backed next attempt (literature: plain ResNet18 ~68% → ResNet18+CBAM **~72.7–73.7%**
-on FER2013); target val ~0.70–0.73. Deliverable: `methods/03_resnet_cbam/submissions/submission_resnet_cbam.csv`
-(flip-TTA baked in; produced by `predict.py`, format-verified).
+
+> ⚠️ **Method 3 result is invalid (training blow-up), do NOT use it to judge CBAM.**
+> User ran ResNet34+CBAM pretrained on M4 (30 epochs, MPS confirmed): warmup epoch ~4% acc,
+> then **collapsed to 1.5% val acc / F1 0.004 (below 14.3% random) and flat-lined for 28 epochs
+> immediately after the backbone unfroze at epoch 2**. This is a classic loss blow-up at the
+> freeze→unfreeze transition (abrupt LR/optimizer step onto fresh pretrained weights), **not** evidence
+> about ResNet+CBAM's quality. Logged so CBAM isn't wrongly ruled out; not re-debugged yet (we moved on to
+> Method 4 per plan). If revisited: no abrupt unfreeze (ramped LR / warm-train whole net with low LR),
+> gradient clipping, NaN/spike aborts, per-batch loss logging — all now standard in Method 4 onward.
+> Deliverable for Method 3 would be `submissions/submission_resnet_cbam.csv`, but the current run's CSV
+> must be discarded.
 
 Notable: rare class **disgust** (44 val samples) reaches **F1 0.61 / 73% recall** — imbalance handling works.
 Hardest classes: fear (0.49) and sad (0.51) — classic fear/sad + angry/sad confusions.
@@ -79,13 +88,21 @@ Hardest classes: fear (0.49) and sad (0.51) — classic fear/sad + angry/sad con
    landmark two-stream transformers are heavy and need landmark detectors (skip on MacBook). FER2013 is
    label-noisy but the hidden test uses original labels, so we keep the original 7-class target.
    Ranked shortlist: (1) ResNet+CBAM, (2) EfficientFace+LDL, (3) EmoNeXt-Tiny/ConvNeXt+STN, (4) ensemble.
-9. **Method 3 (`03_resnet_cbam`) implemented** per pick #1 and pushed on `feat/method3-resnet-cbam`
-   (remote `10cbce37`, branched off the Method-1/2 branch). ResNet18 default (resnet34 optional) with CBAM
-   after every residual stage, FER 3×3 stem (no early pool), pretrained + `--no-pretrained` fallback,
-   differential LR (new stem/CBAM/head high LR, backbone low LR), 1-epoch backbone warm-up, device
-   cuda>mps>cpu (MPS-safe border-pad augmentation), single `submission_resnet_cbam.csv` with flip-TTA on by
-   default. Smoke-tested end-to-end on CPU (offline): model build, warmup freeze/unfreeze, train loop,
-   checkpoint schema, predict format check all pass. **Awaiting real training on the user's M4 MacBook.**
+9. **Method 3 (`03_resnet_cbam`) implemented** per pick #1 and pushed on `feat/method3-resnet-cbam`.
+   ResNet18/34 + CBAM after every residual stage, FER 3×3 stem, pretrained, differential LR + 1-epoch
+   backbone warm-up, device cuda>mps>cpu, single flip-TTA submission. Smoke-tested OK in sandbox.
+10. **Method 3 user run FAILED via training instability (NOT an architecture verdict)** — see warning block
+    in §5: collapsed to 1.5% val / flatline right after unfreeze on M4. Logged; CBAM not re-attempted yet.
+11. **Method 4 (`04_efficientface_ldl`) implemented** per research pick #2, pushed on
+    `feat/method4-efficientface-ldl`. EfficientFace-style lightweight student (depthwise-separable +
+    channel-spatial modulator, 0.38M) + from-scratch LDG teacher (11.2M); student trained with LDL against
+    teacher soft distributions blended (0.6) with class-weighted hard CE (0.4) — the AAAI'21 EfficientFace
+    label-enhancement mechanism. 1-channel grayscale, dataset-computed normalisation (mean 0.508/std 0.255),
+    no pretrained weights → **no freeze/unfreeze transition**. Mild 16× downsample (pre-GAP 6×6 at 48px);
+    gentle aug (flip, ±10° rot, ±3px shift, mild brightness/contrast; no crops/erasing). Stability:
+    gradient-clip, NaN/inf + epoch-loss-spike abort, warmup+cosine LR, per-batch loss logging. Smoke test
+    (5 batches/stage, CPU): teacher & student losses finite & ~2.0, smooth warmup LR, no spikes; predict
+    format check passes. **Awaiting real training on the M4; expect student val ~0.66–0.71.**
 
 ## 7. Next steps (priority order)
 1. **[user] Train Method 3 on the M4 MacBook (uses MPS automatically):**
