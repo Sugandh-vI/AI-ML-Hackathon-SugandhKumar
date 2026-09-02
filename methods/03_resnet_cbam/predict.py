@@ -37,7 +37,7 @@ OUT_PATH = HERE / "submissions" / "submission_resnet_cbam.csv"
 
 
 @torch.no_grad()
-def predict_probs(model, x, device, batch_size=512, flip=False):
+def predict_probs(model, x, device, batch_size=128, flip=False):
     model.eval()
     out = []
     for i in range(0, len(x), batch_size):

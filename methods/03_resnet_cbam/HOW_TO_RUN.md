@@ -1,60 +1,70 @@
-# Method 3 — ResNet + CBAM attention (FER-tuned)
+# Method 3 — ResNet + CBAM attention (FER-tuned) — STABILITY-FIXED
 
-A ResNet18/34 backbone with **CBAM** (channel + spatial attention) inserted
-after every residual stage, plus a FER-specific 3×3 stem (no aggressive early
-pooling). Grayscale 48×48 images are replicated to 3 channels and normalised
-with ImageNet stats. It uses the same stratified 90/10 split, class-weighted CE
-+ label smoothing, vectorised batch augmentation and flip-TTA as Methods 1/2,
-so validation numbers are directly comparable.
+A ResNet18/34 backbone with **CBAM** (channel + spatial attention) after every
+residual stage, plus a FER-specific stem (3×3 stride-1 conv, no aggressive
+early pooling). Grayscale 48×48 images are replicated to 3 channels and
+normalised with ImageNet stats. Same stratified 90/10 split, class-weighted CE
++ label smoothing, batch augmentation and flip-TTA as the other methods.
 
-**Why CBAM:** plain ResNet18 is ~68% on FER2013; adding CBAM attention lifts it
-to **~72.7–73.7%** in the literature — attention focusing on the small local
-facial regions that separate the hard classes (fear/sad, angry/sad), not model
-depth, is what helps at this resolution.
+**Why CBAM:** plain ResNet18 ≈ 68% on FER2013; ResNet18 + CBAM ≈ **72.7–73.7%**
+in the literature — attention focusing on the small local regions (eyes/mouth/
+brow) that separate the hard classes, not model depth, is what helps.
+
+> ⚠️ **This is the fixed recipe.** The first version collapsed to ~1.5% val and
+> flat-lined. Root cause and fix are documented in `../../journey.md` (search
+> "Method 3"). In short: the old freeze→unfreeze warm-up kept BatchNorm layers
+> *updating their running stats while frozen* with a randomly-initialised stem
+> feeding them, corrupting the pretrained BNs at unfreeze; OneCycleLR was also
+> already ramping the (frozen) backbone LR, and there was no grad clipping/NaN
+> guard. The new recipe removes the freeze entirely and trains all weights
+> together from epoch 1 with a smooth warmup→cosine schedule.
 
 Files: `dataset.py`, `model.py`, `train.py`, `predict.py`, `requirements.txt`.
 
 ---
 
-## 1. Setup (run from the repo root)
+## 1. Setup (from the repo root)
 
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
+source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -r methods/03_resnet_cbam/requirements.txt
 ```
 
-> **Apple Silicon (your M4 MacBook Air):** `pip install torch torchvision`
-> gives you the build with **MPS** support. Training auto-detects and uses
-> `cuda > mps > cpu`, so on your Mac it will print `Device: mps`.
-> The first `--pretrained` run downloads ImageNet weights from HuggingFace
-> (~45 MB for resnet18) and caches them; after that it works offline.
+> **Apple Silicon (M-series):** plain `pip install torch torchvision` gives
+> MPS; training auto-selects **`cuda > mps > cpu`** and prints `Device: mps`.
+> The first `--pretrained` run downloads ImageNet weights (~45 MB) via timm
+> and caches them.
 
-## 2. Train (recommended commands)
+## 2. Train (recommended)
 
 ```bash
-# ResNet18 + CBAM, pretrained, 30 epochs (good default; MPS)
+# ResNet18 + CBAM, pretrained, 30 epochs (default LRs are tuned for MPS fine-tune)
 python methods/03_resnet_cbam/train.py --model resnet18 --epochs 30 --pretrained
 
-# Slightly bigger backbone (a bit slower, often +0.2-0.5%)
+# Slightly larger backbone
 python methods/03_resnet_cbam/train.py --model resnet34 --epochs 30 --pretrained
 ```
 
-Useful flags: `--batch-size` (try 256; lower to 128 if memory is tight),
-`--lr` (backbone LR, default 3e-4), `--head-lr` (new CBAM/stem/head LR,
-default 3e-3), `--dropout`, `--loss focal`, `--warmup-epochs` (default 1),
-`--no-pretrained` (random init), `--tag NAME`.
+Key flags (defaults already set for the fixed recipe):
+`--lr 1e-4` (**max LR for the pretrained backbone — kept low**),
+`--head-lr 1e-3` (max LR for the new stem conv / CBAM / head),
+`--warmup-frac 0.05` (~1 epoch linear LR warm-up, then cosine decay),
+`--batch-size 256` (lower to 128 if memory is tight),
+`--clip 1.0` (gradient-norm clipping), `--dropout 0.3`, `--loss focal` optional,
+`--no-pretrained` (random init). **There is no freeze/unfreeze step.**
 
-Outputs: `checkpoints/best.pt` (best by **validation accuracy**) and
-`results.json` (per-epoch history + best val acc / macro-F1).
+**Built-in stability:** smooth warmup→cosine LR for both param groups (no
+abrupt LR jump); gradient clipping every step; per-epoch + per-batch raw-loss
+logging; and a **hard abort** (`TrainingInstabilityError`, non-zero exit) on
+NaN/inf loss, loss above a ceiling, or an order-of-magnitude epoch loss spike —
+so a divergence fails within seconds instead of burning the whole run.
 
-### Fast smoke test (optional, ~1 minute)
+Quick smoke test (a few batches, writes nothing):
 ```bash
-python methods/03_resnet_cbam/train.py --no-pretrained --warmup-epochs 0 \
-    --epochs 1 --max-batches 3
+python methods/03_resnet_cbam/train.py --no-pretrained --epochs 2 \
+    --max-batches 6 --batch-size 32
 ```
-This runs a few batches only to confirm the pipeline works; it writes no
-checkpoint.
 
 ## 3. Generate the submission CSV (single file)
 
@@ -62,26 +72,19 @@ checkpoint.
 python methods/03_resnet_cbam/predict.py
 ```
 
-This writes exactly one file:
+Writes exactly one file:
 `methods/03_resnet_cbam/submissions/submission_resnet_cbam.csv`, with
-**horizontal-flip TTA on by default** (the small validated boost; use
-`--no-tta` only to ablate). It runs the strict format check (header `id,label`,
-exactly 7,178 rows, valid labels, id order matching `sample_submission.csv`).
-**Upload that CSV to Kaggle.**
+**horizontal-flip TTA on by default** (`--no-tta` to ablate), and runs the
+strict format check (header `id,label`, 7,178 rows, valid labels, id order
+matching `sample_submission.csv`). Upload that CSV to Kaggle.
 
-## 4. What accuracy to expect (so you can tell if the run is on track)
-Based on FER2013 literature for this exact family:
-- Plain ResNet18 ≈ 68%; **ResNet18 + CBAM ≈ 72.7–73.7%** test; ResNet34+CBAM
-  similar/marginally higher.
-- Our **local stratified 10% validation** tends to track the public test within
-  ~1 point. So a healthy run should show **val accuracy climbing into the
-  ~0.70–0.73** range by the final epochs (macro-F1 ~0.68–0.71). If it stalls
-  below ~0.66, something is off (augmentation/LR/device) — check `results.json`.
-- Comparison point: Method 1 (from-scratch CNN) = 0.654 val. This method should
-  clearly beat it; if it doesn't after a full pretrained run, that's a signal to
-  debug rather than to accept it.
+## 4. What accuracy to expect
+Healthy pretrained run: local val accuracy climbing into **~0.70–0.73** /
+macro-F1 ~0.68–0.71 by the final epochs (literature: ResNet18+CBAM 72.7–73.7%
+on FER2013 test). If the loss ever spikes the run aborts; if val stalls below
+~0.66 on a full pretrained run, lower `--lr` / `--head-lr` rather than accept it.
 
 ## 5. Reproducibility
 Seeded (python/numpy/torch/CUDA/MPS/cudnn deterministic); the stratified split
-is cached in `split_indices.npz` (identical seed/algo as Methods 1 & 2);
-ImageNet normalisation constants are fixed in `dataset.py`.
+is cached in `split_indices.npz` (identical seed/algo across methods); ImageNet
+normalisation constants fixed in `dataset.py`.

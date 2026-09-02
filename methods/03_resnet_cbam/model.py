@@ -160,12 +160,24 @@ def build_model(model_name: str = "resnet18", pretrained: bool = True,
     feat_dim = channels[-1]
 
     # ---- FER-tuned stem: 3x3 stride-1 conv, no maxpool ----
+    # CRITICAL FIX: instead of randomly re-initialising the stem (which threw
+    # away the pretrained low-level features and, combined with the freeze
+    # warm-up, fed garbage to frozen BatchNorms), we INITIALISE the new 3x3
+    # stem from the PRETRAINED 7x7 conv by taking its central 3x3 window. This
+    # preserves the transferred edge/texture filters while giving a stride-1
+    # stem suited to 48x48. Falls back to Kaiming if the source isn't 7x7
+    # (e.g. random-init / non-standard backbone).
     if fer_stem:
         old_conv = bb.conv1
         new_conv = nn.Conv2d(3, old_conv.out_channels, kernel_size=3,
                              stride=1, padding=1, bias=False)
-        nn.init.kaiming_normal_(new_conv.weight, mode="fan_out",
-                                nonlinearity="relu")
+        with torch.no_grad():
+            w = old_conv.weight
+            if w.shape[-1] == 7 and w.shape[-2] == 7:
+                new_conv.weight.copy_(w[:, :, 2:5, 2:5].contiguous())
+            else:
+                nn.init.kaiming_normal_(new_conv.weight, mode="fan_out",
+                                        nonlinearity="relu")
         bb.conv1 = new_conv
         bb.maxpool = nn.Identity()
         _mark_new(bb.conv1)

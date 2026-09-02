@@ -50,21 +50,27 @@
 |---|---|---|---|---|
 | `methods/01_cnn_baseline/` | From-scratch MiniResNet (1.16M), weighted CE + flip-TTA | **0.6542** (TTA) / 0.6515 | **0.6335** / 0.6331 | ✅ working, submission ready |
 | `methods/02_resnet_timm/` | Pretrained timm resnet18 fine-tune (naive) | user reported < Method 1 | — | ⚪ superseded by Method 3 (was a generic fine-tune, no FER attention) |
-| `methods/03_resnet_cbam/` | **ResNet18/34 + CBAM attention, FER-tuned (3×3 stem)**; pretrained, cuda>mps>cpu | **0.0153 (BROKEN run)** | 0.0043 | ⚠️ training instability — NOT a valid architecture result |
+| `methods/03_resnet_cbam/` | **ResNet18/34 + CBAM attention, FER-tuned (3×3 stem)**; pretrained, cuda>mps>cpu | first run 0.0153 (broken recipe) → **FIXED** (no broken freeze; retrain on M4) | — | 🔧 training bug fixed on `fix/method3-resnet-cbam-training-collapse`; architecture never the problem, awaiting a clean run |
 | `methods/04_efficientface_ldl/` | EfficientFace-style lightweight student (0.38M) + LDG teacher, **Label Distribution Learning**, from-scratch, cuda>mps>cpu | _run on M4_ | _run locally_ | 🟡 code + smoke-tested (stable); awaiting user training |
 
 **Current best measured local score: Method 1 — 65.42% val accuracy / 63.35% macro-F1 (with TTA).**
 
-> ⚠️ **Method 3 result is invalid (training blow-up), do NOT use it to judge CBAM.**
-> User ran ResNet34+CBAM pretrained on M4 (30 epochs, MPS confirmed): warmup epoch ~4% acc,
-> then **collapsed to 1.5% val acc / F1 0.004 (below 14.3% random) and flat-lined for 28 epochs
-> immediately after the backbone unfroze at epoch 2**. This is a classic loss blow-up at the
-> freeze→unfreeze transition (abrupt LR/optimizer step onto fresh pretrained weights), **not** evidence
-> about ResNet+CBAM's quality. Logged so CBAM isn't wrongly ruled out; not re-debugged yet (we moved on to
-> Method 4 per plan). If revisited: no abrupt unfreeze (ramped LR / warm-train whole net with low LR),
-> gradient clipping, NaN/spike aborts, per-batch loss logging — all now standard in Method 4 onward.
-> Deliverable for Method 3 would be `submissions/submission_resnet_cbam.csv`, but the current run's CSV
-> must be discarded.
+> ⚠️ **Method 3's FIRST run was invalid (training blow-up) — the architecture (ResNet+CBAM) was never
+> the problem and should NOT be ruled out.** User ran ResNet34+CBAM pretrained on M4: collapsed to 1.5%
+> val / flat-line for 28 epochs right after the backbone unfroze.
+> **Root cause (diagnosed + fixed):** the old freeze-warm-up set `requires_grad=False` on the pretrained
+> backbone but kept `model.train()`, so **BatchNorm layers kept updating their running stats while frozen**
+> — and because the FER stem conv was randomly re-initialised, garbage activations flowed into the
+> pretrained BNs and overwrote their running stats. At unfreeze the backbone sat on corrupted BNs and
+> collapsed (predicts one class, saturated → zero learning). Compounded by: `OneCycleLR` was already
+> ramping the frozen backbone's LR (abrupt high LR at unfreeze) and there was no grad clipping/NaN guard.
+> **Fix (branch `fix/method3-resnet-cbam-training-collapse`):** (1) removed the freeze/unfreeze entirely —
+> all weights fine-tune together from epoch 1 with differential LR (backbone 1e-4, new stem/CBAM/head 1e-3);
+> (2) warmup→cosine LR, smooth, for both groups; (3) grad clipping 1.0; (4) NaN/inf + loss-ceiling + epoch-
+> spike guards that abort with `TrainingInstabilityError`; (5) per-batch loss logging; (6) the 3×3 FER stem
+> is now initialised from the pretrained 7×7 conv (centre crop) instead of random init. Smoke-tested on CPU:
+> loss finite/stable, LR ramps smoothly across the epoch boundary (no jump), guard provokes on an absurd LR.
+> **Action:** re-run `train.py --model resnet34 --epochs 30 --pretrained` on the M4 and discard the old CSV.
 
 Notable: rare class **disgust** (44 val samples) reaches **F1 0.61 / 73% recall** — imbalance handling works.
 Hardest classes: fear (0.49) and sad (0.51) — classic fear/sad + angry/sad confusions.
@@ -103,6 +109,14 @@ Hardest classes: fear (0.49) and sad (0.51) — classic fear/sad + angry/sad con
     gradient-clip, NaN/inf + epoch-loss-spike abort, warmup+cosine LR, per-batch loss logging. Smoke test
     (5 batches/stage, CPU): teacher & student losses finite & ~2.0, smooth warmup LR, no spikes; predict
     format check passes. **Awaiting real training on the M4; expect student val ~0.66–0.71.**
+12. **Method 4 teacher/student smoke logs from user's M4 look healthy** (teacher val 26.7% → 45.1% in 2
+    epochs, loss ~2.04 → 1.72, no spikes) — no action, full run continues.
+13. **Strategy note:** judge methods purely on leaderboard/val accuracy now (model size/efficiency is not a
+    goal). **Method 3 ResNet+CBAM fixed** (strongest literature backing: 68% plain → ~72.7–73.7% with CBAM):
+    diagnosed the BN-running-stats-freeze bug + OneCycleLR-at-unfreeze + missing guards; rewrote recipe (no
+    freeze, warmup→cosine differential LR, grad clip, fail-fast instability guards, pretrained-stem centre
+    crop init). Smoke-verified stable; pushed on `fix/method3-resnet-cbam-training-collapse` for the user's
+    full retrain. predict.py inference batch lowered 512→128 (light on any device).
 
 ## 7. Next steps (priority order)
 1. **[user] Train Method 3 on the M4 MacBook (uses MPS automatically):**
